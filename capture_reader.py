@@ -61,6 +61,8 @@ _BIT_DBM_ANTENNA_SIGNAL = 5
 _BIT_FLAGS = 1
 _BIT_CHANNEL = 3
 _FLAG_BAD_FCS = 0x40
+# Flags bit: the frame includes its FCS at the end.
+_FLAG_FCS_AT_END = 0x10
 _BIT_RADIOTAP_NS_NEXT = 29
 _BIT_EXT = 31
 
@@ -139,15 +141,8 @@ def radiotap_channel_mhz(buf):
     return int(struct.unpack_from('<H', buf, offset)[0])
 
 
-def radiotap_bad_fcs(buf):
-    """
-    True when the card found the frame's FCS wrong, False when it passed, None
-    when the header carries no Flags field.
-
-    Radiotap is written by the card and not covered by the 802.11 FCS, so
-    readings taken from it stay valid on a failed frame. The failure
-    invalidates the frame body, including the addresses identifying it.
-    """
+def _radiotap_flags(buf):
+    """The radiotap Flags byte, or None when the header carries no Flags field."""
     if len(buf) < 8:
         return None
     header_len = struct.unpack_from('<H', buf, 2)[0]
@@ -167,7 +162,32 @@ def radiotap_bad_fcs(buf):
         offset += 8
     if offset >= header_len:
         return None
-    return bool(buf[offset] & _FLAG_BAD_FCS)
+    return buf[offset]
+
+
+def radiotap_bad_fcs(buf):
+    """
+    True when the card found the frame's FCS wrong, False when it passed, None
+    when the header carries no Flags field.
+
+    Radiotap is written by the card and not covered by the 802.11 FCS, so
+    readings taken from it stay valid on a failed frame. The failure
+    invalidates the frame body, including the addresses identifying it.
+    """
+    flags = _radiotap_flags(buf)
+    return None if flags is None else bool(flags & _FLAG_BAD_FCS)
+
+
+def radiotap_fcs_at_end(buf):
+    """
+    True when the frame carries its 4-byte FCS at the end, False when it does
+    not, None when the header carries no Flags field.
+
+    A parser that sizes a frame's body from its length (a list of fixed-size
+    entries, as in an NDP Announcement) must leave those 4 bytes out.
+    """
+    flags = _radiotap_flags(buf)
+    return None if flags is None else bool(flags & _FLAG_FCS_AT_END)
 
 
 def feedback_type_of(frame, standard):
