@@ -34,6 +34,11 @@ BW_FROM_INDEX = {0: 20, 1: 40, 2: 80, 3: 160}
 NG_FROM_INDEX_VHT = {0: 1, 1: 2, 2: 4, 3: None}
 NG_FROM_INDEX_HE = {0: 4, 1: 16}
 
+# Feedback Type subfield: one bit at B11 in VHT, two at B10-B11 in HE (value 3
+# reserved, read as None).
+VHT_FEEDBACK_TYPE = {0: "SU", 1: "MU"}
+HE_FEEDBACK_TYPE = {0: "SU", 1: "MU", 2: "CQI"}
+
 # Ng at which subcarrier_indices() returns the full set for that standard.
 NATIVE_NG = {"AC": 1, "AX": 4}
 # Matrices per frame at coarser grouping, IEEE 802.11-2020 Table 9-90a. Counts
@@ -185,6 +190,30 @@ if __name__ == '__main__':
             nc_idx = int(packet_mimo_control_binary[21:24], 2)
             nr_idx = int(packet_mimo_control_binary[18:21], 2)
             bw_idx = int(packet_mimo_control_binary[16:18], 2)
+
+        # Sounding bookkeeping from the same field, read as the little-endian
+        # integer the standard numbers its bits in (IEEE 802.11-2020 VHT MIMO
+        # Control; IEEE 802.11ax-2021 HE MIMO Control):
+        #   VHT  B11 Feedback Type, B12-B14 Remaining Feedback Segments,
+        #        B15 First Feedback Segment, B18-B23 Sounding Dialog Token Number
+        #   HE   B10-B11 Feedback Type, B12-B14 Remaining Feedback Segments,
+        #        B15 First Feedback Segment, B16-B22 RU Start Index,
+        #        B23-B29 RU End Index, B30-B35 Sounding Dialog Token Number
+        # The token numbers the AP's sounding (the NDP Announcement the report
+        # answers), so gaps in it count soundings a client's reports are
+        # missing for, and reports sharing it answer one sounding.
+        mimo_control_value = int.from_bytes(bytes.fromhex(packet_mimo_control), "little")
+        if standard == "AX":
+            frame_feedback_type = HE_FEEDBACK_TYPE.get((mimo_control_value >> 10) & 0x3)
+            sounding_token = (mimo_control_value >> 30) & 0x3F
+            ru_start = (mimo_control_value >> 16) & 0x7F
+            ru_end = (mimo_control_value >> 23) & 0x7F
+        else:
+            frame_feedback_type = VHT_FEEDBACK_TYPE[(mimo_control_value >> 11) & 0x1]
+            sounding_token = (mimo_control_value >> 18) & 0x3F
+            ru_start = ru_end = None
+        remaining_segments = (mimo_control_value >> 12) & 0x7
+        first_segment = bool((mimo_control_value >> 15) & 0x1)
 
         pkt_config = f"{nr_idx + 1}x{nc_idx + 1}"
 
@@ -382,6 +411,15 @@ if __name__ == '__main__':
             "bad_fcs": record["bad_fcs"],
             # Sets the wavelength every downstream bearing depends on.
             "freq_mhz": record["freq_mhz"],
+            # Sounding bookkeeping (MIMO Control, decoded above). The frame's
+            # own Feedback Type subfield, as read; "feedback" is the run's.
+            "sounding_token": sounding_token,
+            "frame_feedback_type": frame_feedback_type,
+            "remaining_segments": remaining_segments,
+            "first_segment": first_segment,
+            # HE only, None for VHT: the RU span the report covers.
+            "ru_start": ru_start,
+            "ru_end": ru_end,
         }
 
         # Merge the absolute timestamp with the Spatial Matrix for VSS-LMS interpolation
